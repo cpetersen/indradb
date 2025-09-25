@@ -219,6 +219,81 @@ pub fn extract_edge_properties(mut output: Vec<models::QueryOutputValue>) -> Opt
     }
 }
 
+/// Copies all vertices, edges, and their properties from one database to another.
+/// This preserves vertex IDs to maintain graph structure integrity.
+///
+/// # Arguments
+/// * `source`: The source database to copy from.
+/// * `dest`: The destination database to copy to.
+///
+/// # Returns
+/// A tuple of (vertex_count, edge_count) indicating how many items were copied.
+///
+/// # Example
+/// ```rust
+/// use indradb::{Database, MemoryDatastore, RocksdbDatastore, util};
+///
+/// let rocksdb = Database::new(RocksdbDatastore::new("path/to/db", None)?);
+/// let memdb = Database::new(MemoryDatastore::default());
+/// let (vertices, edges) = util::copy_database(&rocksdb, &memdb)?;
+/// println!("Copied {} vertices and {} edges", vertices, edges);
+/// ```
+pub fn copy_database<S: crate::Datastore, D: crate::Datastore>(
+    source: &crate::Database<S>,
+    dest: &crate::Database<D>,
+) -> Result<(usize, usize)> {
+    let mut vertex_count = 0;
+    let mut edge_count = 0;
+
+    // Copy all vertices with their original IDs
+    let vertices = source.get(models::AllVertexQuery)?;
+    for vertex_result in vertices {
+        if let models::QueryOutputValue::Vertices(verts) = vertex_result {
+            for vertex in verts {
+                if dest.create_vertex(&vertex)? {
+                    vertex_count += 1;
+                }
+            }
+        }
+    }
+
+    // Copy all edges (vertex IDs are preserved, so edges work as-is)
+    let edges = source.get(models::AllEdgeQuery)?;
+    for edge_result in edges {
+        if let models::QueryOutputValue::Edges(edges_vec) = edge_result {
+            for edge in edges_vec {
+                if dest.create_edge(&edge)? {
+                    edge_count += 1;
+                }
+            }
+        }
+    }
+
+    // Copy all vertex properties
+    let vertex_props_query = models::PipePropertyQuery::new(Box::new(models::AllVertexQuery.into()))?;
+    let vertex_props = source.get(vertex_props_query)?;
+    if let Some(models::QueryOutputValue::VertexProperties(props_vec)) = vertex_props.into_iter().next() {
+        for props in props_vec {
+            for prop in props.props {
+                dest.set_properties(models::SpecificVertexQuery::new(vec![props.vertex.id]), prop.name, &prop.value)?;
+            }
+        }
+    }
+
+    // Copy all edge properties
+    let edge_props_query = models::PipePropertyQuery::new(Box::new(models::AllEdgeQuery.into()))?;
+    let edge_props = source.get(edge_props_query)?;
+    if let Some(models::QueryOutputValue::EdgeProperties(props_vec)) = edge_props.into_iter().next() {
+        for props in props_vec {
+            for prop in props.props {
+                dest.set_properties(models::SpecificEdgeQuery::new(vec![props.edge.clone()]), prop.name, &prop.value)?;
+            }
+        }
+    }
+
+    Ok((vertex_count, edge_count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
